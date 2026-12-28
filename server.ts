@@ -1,4 +1,5 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
+dotenv.config({ path: '.env.local' });
 import express, { type Request, type Response } from 'express';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -30,10 +31,7 @@ const ALLOWED_LIVE_VOICES = new Set(['Charon', 'Orus', 'Fenrir', 'Puck', 'Kore',
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) return null;
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-  });
+  return new GoogleGenAI({ apiKey });
 }
 
 // Live API (BidiGenerateContent) requires v1beta at module scope
@@ -41,7 +39,6 @@ const liveAi: GoogleGenAI | null = process.env.GEMINI_API_KEY?.trim()
   ? new GoogleGenAI({
       apiKey: process.env.GEMINI_API_KEY.trim(),
       apiVersion: 'v1beta',
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
     })
   : null;
 
@@ -450,6 +447,7 @@ async function startServer(): Promise<void> {
           emittedText = true;
           sendSseEvent(res, { type: 'delta', text: event.delta.text });
         } else if (event.event_type === 'error') {
+          console.error('[orbit/stream] SSE error event:', event);
           const rawErr =
             'error' in event && event.error
               ? typeof event.error === 'string'
@@ -483,6 +481,7 @@ async function startServer(): Promise<void> {
         }
       }
     } catch (err) {
+      console.error('[orbit/stream] Gemini error:', err);
       if (!clientClosed && !res.writableEnded) {
         const mapped = mapApiError(err);
         sendSseEvent(res, {
@@ -636,6 +635,7 @@ async function startServer(): Promise<void> {
               }
             },
             onerror: (err: unknown) => {
+              console.error('[orbit/live] session error:', err);
               const mapped = mapApiError(err);
               sendJson({ type: 'error', code: mapped.code, message: mapped.message });
             },
@@ -652,6 +652,7 @@ async function startServer(): Promise<void> {
           return sess;
         })
         .catch((err) => {
+          console.error('[orbit/live] connect failed:', err);
           const mapped = mapApiError(err);
           sendJson({ type: 'error', code: mapped.code, message: mapped.message });
           throw err;
