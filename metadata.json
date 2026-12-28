@@ -1,0 +1,6 @@
+{
+  "name": "O.R.B.I.T.",
+  "description": "Personal cross-device AI assistant console with Gemini cloud brain, CPU-safe local llama.cpp routing, project isolation, and memory hooks.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
