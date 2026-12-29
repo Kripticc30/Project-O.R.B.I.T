@@ -131,6 +131,10 @@ import { SecurityAlertBanner } from './components/SecurityAlertBanner';
 import { SecurityLogDrawer } from './components/SecurityLogDrawer';
 import { MobileInspectorSheet } from './components/MobileInspectorSheet';
 import { RouterView } from './components/RouterView';
+import { ApprovalQueueDrawer } from './components/ApprovalQueueDrawer';
+import { DeskEscalationBanner } from './components/DeskEscalationBanner';
+import { ScopedDigestCard } from './components/ScopedDigestCard';
+import { useApprovalDesk } from './orbit/useApprovalDesk';
 import { buildReplyForkPrompt, formatSessionExportMarkdown } from './orbit/butler';
 import {
   collectStatusSnapshot,
@@ -187,6 +191,7 @@ export default function App() {
     const existing = loadSessions();
     return existing[0]?.id ?? null;
   });
+
   const [surfacePreference, setSurfacePreference] = useState<OrbitSurfacePreference>(() =>
     loadSurfacePreference()
   );
@@ -195,6 +200,10 @@ export default function App() {
   );
   const surface: OrbitSurface =
     surfacePreference === 'auto' ? detectedSurface.surface : surfacePreference;
+    const approvalDesk = useApprovalDesk({
+  surface,
+  digestScopeLabel: 'assistant',
+});
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -2134,7 +2143,7 @@ export default function App() {
     return 'cloud';
   }, [isStreaming, routeStatus?.target, isOnline, routerConfig.defaultRoute, routerConfig.cloudBoostEnabled]);
 
-  return (
+ return (
     <div className="h-dvh min-h-screen w-full flex flex-col relative overflow-hidden bg-[var(--surface-canvas)] text-[var(--ink-primary)]">
       {/* Reactive J.A.R.V.I.S. core node-net & orbital rings driven by live routing, brain target, and audio amplitude */}
       <OrbitCoreCanvas
@@ -2149,6 +2158,56 @@ export default function App() {
         hudActive={liveVoiceOpen}
         lowEndActive={deviceTierReport.lowEnd}
         lockdownActive={lockdownActive}
+      />
+
+      <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 px-3 pt-2">
+        <div className="min-w-0 flex-1">
+          <DeskEscalationBanner
+            alerts={approvalDesk.alerts}
+            onAppendChecklist={(alert) => {
+              if (!alert.checklistItem?.label) return;
+              approvalDesk.enqueueProposal(
+                'append_checklist',
+                {
+                  label: alert.checklistItem.label,
+                  category: alert.checklistItem.category ?? 'Escalations',
+                },
+                alert.source,
+              );
+              approvalDesk.setDrawerOpen(true);
+            }}
+            onHandoffLiveVoice={() => {
+              setLiveVoiceOpen(true);
+            }}
+            onDismiss={approvalDesk.dismissAlert}
+          />
+        </div>
+        <button
+          type="button"
+          onClick={() => approvalDesk.setDrawerOpen(true)}
+          className="rounded border border-zinc-700 bg-zinc-900/90 px-2.5 py-1 text-xs text-zinc-100 hover:bg-zinc-800"
+        >
+          Approvals ({approvalDesk.pendingCount})
+        </button>
+      </div>
+
+      {approvalDesk.digest.enabled && (
+        <div className="relative z-10 px-3 pt-2">
+          <ScopedDigestCard
+            digest={approvalDesk.digest}
+            onToggleEnabled={approvalDesk.toggleDigest}
+            onRefresh={approvalDesk.refreshDigest}
+          />
+        </div>
+      )}
+
+      <ApprovalQueueDrawer
+        open={approvalDesk.drawerOpen}
+        proposals={approvalDesk.proposals}
+        onClose={() => approvalDesk.setDrawerOpen(false)}
+        onApprove={approvalDesk.approveProposal}
+        onEditAndApprove={approvalDesk.editAndApproveProposal}
+        onReject={approvalDesk.rejectProposal}
       />
 
       {/* Root-level BootIntro overlay (z-50, guaranteed fresh-launch animation & unmounts cleanly on exit) */}
