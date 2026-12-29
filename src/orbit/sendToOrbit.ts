@@ -862,8 +862,22 @@ async function callLocalBrain(
     extraRules: context.systemRules,
   });
 
+  const isShortPrompt =
+    batchCount === 0 &&
+    userTextForModel.trim().length <= 120 &&
+    !/```|function |class |const |import |error|stack|diff/i.test(userTextForModel);
+
+  const maxLocalTurns =
+    context.surface === 'commute' ? 4 : isShortPrompt ? 6 : 12;
+
+  const localHistory =
+    Array.isArray(context.history) && context.history.length > maxLocalTurns
+      ? context.history.slice(-maxLocalTurns)
+      : context.history;
+
   const maxOutputTokens = resolveLocalMaxTokens({
-    requestedMaxTokens: context.maxTokens,
+    requestedMaxTokens:
+      context.maxTokens ?? (isShortPrompt && context.surface !== 'commute' ? 512 : undefined),
     localMaxTokens: context.local.maxTokens,
     ctxSize: context.local.ctxSize,
     surface: context.surface,
@@ -873,7 +887,7 @@ async function callLocalBrain(
   if (visionAttachments.length > 0) {
     const prePressure = estimateBatchTokenPressure({
       promptText: userTextForModel,
-      history: context.history,
+      history: localHistory,
       imageCount: visionAttachments.length,
       mode: 'local-vision',
       ctxSize: context.local.ctxSize,
@@ -892,7 +906,7 @@ async function callLocalBrain(
         errorCode: 'CONTEXT_OVERFLOW',
         errorMessage: `These ${visionAttachments.length} images exceed this device's context window (${context.local.ctxSize} tokens).`,
         nextStep: 'Trim older history, send fewer screenshots at once, or start a new chat.',
-        recoveryAction: context.history.length > 0 ? 'trim_history' : 'new_chat',
+        recoveryAction: localHistory.length > 0 ? 'trim_history' : 'new_chat',
       };
     }
   }
@@ -907,7 +921,7 @@ async function callLocalBrain(
 
   const trimmed = trimHistoryToContextBudget({
     systemPrompt,
-    history: context.history,
+    history: localHistory,
     userContent: userTextForModel,
     ctxSize: context.local.ctxSize,
     maxTokens: maxOutputTokens,
