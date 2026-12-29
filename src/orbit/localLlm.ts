@@ -7,10 +7,12 @@ export const DEFAULT_LOCAL_CTX_SIZE = 2048;
 
 /**
  * Gemma-4 E2B thinking models consume tokens on `reasoning_content` before emitting
- * `choices[0].message.content`, so local max_tokens must stay >= 256 (512 default).
+ * `choices[0].message.content`, so local max_tokens should stay >= 256 and default
+ * to 1024 for non-commute surfaces when ctxSize allows.
  */
 export const MIN_LOCAL_REASONING_TOKENS = 256;
-export const RECOMMENDED_LOCAL_MAX_TOKENS = 512;
+export const RECOMMENDED_LOCAL_MAX_TOKENS = 1024;
+export const COMMUTE_MAX_TOKENS = 384;
 
 export function resolveLocalMaxTokens(params: {
   requestedMaxTokens?: number;
@@ -22,18 +24,25 @@ export function resolveLocalMaxTokens(params: {
     typeof params.ctxSize === 'number' && Number.isFinite(params.ctxSize) && params.ctxSize > 0
       ? params.ctxSize
       : DEFAULT_LOCAL_CTX_SIZE;
-  const ctxCap = Math.max(MIN_LOCAL_REASONING_TOKENS, Math.floor(ctxSize * 0.45));
-  const rawPreferred =
-    params.requestedMaxTokens && Number.isFinite(params.requestedMaxTokens)
+
+  const capRatio = params.surface === 'commute' ? 0.35 : 0.6;
+  const ctxCap = Math.max(MIN_LOCAL_REASONING_TOKENS, Math.floor(ctxSize * capRatio));
+
+  const preferred =
+    typeof params.requestedMaxTokens === 'number' &&
+    Number.isFinite(params.requestedMaxTokens) &&
+    params.requestedMaxTokens > 0
       ? params.requestedMaxTokens
-      : params.localMaxTokens && Number.isFinite(params.localMaxTokens)
+      : typeof params.localMaxTokens === 'number' &&
+          Number.isFinite(params.localMaxTokens) &&
+          params.localMaxTokens > 0
         ? params.localMaxTokens
         : RECOMMENDED_LOCAL_MAX_TOKENS;
 
   const baseTarget =
     params.surface === 'commute'
-      ? Math.max(MIN_LOCAL_REASONING_TOKENS, Math.min(rawPreferred, 384))
-      : Math.max(MIN_LOCAL_REASONING_TOKENS, rawPreferred);
+      ? Math.max(MIN_LOCAL_REASONING_TOKENS, Math.min(preferred, COMMUTE_MAX_TOKENS))
+      : Math.max(MIN_LOCAL_REASONING_TOKENS, preferred);
 
   return Math.min(baseTarget, ctxCap);
 }
@@ -52,6 +61,7 @@ export function extractLocalOpenAiChoice(payload: unknown): LocalChoiceExtractio
   if (!payload || typeof payload !== 'object') {
     return { content: '', reasoningContent: '', finishReason: null };
   }
+
   const parsed = payload as {
     choices?: Array<{
       finish_reason?: string | null;
@@ -59,6 +69,7 @@ export function extractLocalOpenAiChoice(payload: unknown): LocalChoiceExtractio
       delta?: { content?: unknown; reasoning_content?: unknown };
     }>;
   };
+
   const first = parsed.choices?.[0];
   if (!first) {
     return { content: '', reasoningContent: '', finishReason: null };
@@ -80,24 +91,16 @@ export function extractLocalOpenAiChoice(payload: unknown): LocalChoiceExtractio
     return '';
   };
 
-  const deltaContent = readText(first.delta?.content);
-  const messageContent = readText(first.message?.content);
-  const content = deltaContent || messageContent;
-
-  const deltaReasoning = readText(first.delta?.reasoning_content);
-  const messageReasoning = readText(first.message?.reasoning_content);
-  const reasoningContent = deltaReasoning || messageReasoning;
+  const content = readText(first.delta?.content) || readText(first.message?.content);
+  const reasoningContent =
+    readText(first.delta?.reasoning_content) || readText(first.message?.reasoning_content);
 
   const finishReason =
     typeof first.finish_reason === 'string' && first.finish_reason.trim()
       ? first.finish_reason.trim()
       : null;
 
-  return {
-    content,
-    reasoningContent,
-    finishReason,
-  };
+  return { content, reasoningContent, finishReason };
 }
 
 export interface ParsedLocalSseStreamResult {
@@ -106,9 +109,19 @@ export interface ParsedLocalSseStreamResult {
   finishReason: string | null;
 }
 
+export interface LocalCompletionEvaluation {
+  ok: boolean;
+  truncated?: boolean;
+  errorCode?: string;
+  errorKind?: OrbitFriendlyError['kind'];
+  errorMessage?: string;
+  nextStep?: string;
+  recoveryAction?: OrbitFriendlyError['recoveryAction'];
+}
+
 /**
- * Evaluates whether a local response completed cleanly or hit `finish_reason === "length"`
- * with empty visible `content`.
+ * Evaluates whether a local response completed cleanly, was truncated mid-output,
+ * or hit `finish_reason === "length"` with empty visible `content`.
  */
 export function evaluateLocalCompletion(params: {
   content: string;
@@ -116,29 +129,29 @@ export function evaluateLocalCompletion(params: {
   finishReason?: string | null;
   maxTokensSent: number;
   technicalWords?: boolean;
-}): {
-  ok: boolean;
-  errorCode?: string;
-  errorKind?: OrbitFriendlyError['kind'];
-  errorMessage?: string;
-  nextStep?: string;
-  recoveryAction?: OrbitFriendlyError['recoveryAction'];
-} {
-  if (params.content.trim().length > 0) {
-    return { ok: true };
+}): LocalCompletionEvaluation {
+  const hasVisibleContent = params.content.trim().length > 0;
+  const hitLengthLimit = params.finishReason === 'length';
+
+  if (hasVisibleContent) {
+    return {
+      ok: true,
+      truncated: hitLengthLimit,
+    };
   }
 
-  if (params.finishReason === 'length') {
+  if (hitLengthLimit) {
     const technical = Boolean(params.technicalWords);
     return {
       ok: false,
+      truncated: true,
       errorCode: 'LOCAL_REASONING_TRUNCATED',
       errorKind: 'context',
       errorMessage: technical
         ? `Local model stopped with finish_reason="length" (${params.maxTokensSent} max_tokens) before producing visible content.`
         : 'The local AI used all of its thinking space before writing a reply.',
       nextStep: technical
-        ? 'Tap Retry to bump max_tokens (256–512+), shorten the prompt, or switch to Cloud / Queue.'
+        ? 'Tap Retry to bump max_tokens (1024-2048+), shorten the prompt, or switch to Cloud / Queue.'
         : 'Tap Retry to give it more room, shorten your question, or use Cloud / Queue for later.',
       recoveryAction: 'retry',
     };
@@ -146,6 +159,7 @@ export function evaluateLocalCompletion(params: {
 
   return {
     ok: false,
+    truncated: false,
     errorCode: 'EMPTY_RESPONSE',
     errorKind: 'server',
     errorMessage: 'The local AI server returned an empty reply.',
@@ -178,8 +192,6 @@ function isPrivateOrLocalOriginHost(hostname: string): boolean {
 /**
  * Returns true only when O.R.B.I.T. is running inside a hosted web sandbox (such as Google AI Studio preview)
  * and the requested local endpoint points to loopback (`127.0.0.1` / `localhost`).
- * In Node/unit tests (where `window` is undefined and no `runtimeEnv` is supplied) or local dev hosts,
- * returns `blocked: false` so local calls and mocked tests run normally.
  */
 export function detectHostedSandboxLoopbackBlock(
   endpointUrl: string,
@@ -215,15 +227,9 @@ export function detectHostedSandboxLoopbackBlock(
     );
   }
 
-  if (hasNativeBridge) {
-    return { blocked: false };
-  }
-  if (currentProto === 'file:' || currentProto === 'capacitor:') {
-    return { blocked: false };
-  }
-  if (!currentHost || isPrivateOrLocalOriginHost(currentHost)) {
-    return { blocked: false };
-  }
+  if (hasNativeBridge) return { blocked: false };
+  if (currentProto === 'file:' || currentProto === 'capacitor:') return { blocked: false };
+  if (!currentHost || isPrivateOrLocalOriginHost(currentHost)) return { blocked: false };
 
   return {
     blocked: true,
@@ -273,21 +279,15 @@ class LocalSingleSlotQueue {
       options?.onQueued?.(ahead);
       await new Promise<void>((resolve, reject) => {
         const entry = () => {
-          if (options?.signal) {
-            options.signal.removeEventListener('abort', onAbort);
-          }
+          options?.signal?.removeEventListener('abort', onAbort);
           resolve();
         };
         const onAbort = () => {
           const idx = this.waiters.indexOf(entry);
-          if (idx >= 0) {
-            this.waiters.splice(idx, 1);
-          }
+          if (idx >= 0) this.waiters.splice(idx, 1);
           reject(new DOMException('Aborted', 'AbortError'));
         };
-        if (options?.signal) {
-          options.signal.addEventListener('abort', onAbort, { once: true });
-        }
+        options?.signal?.addEventListener('abort', onAbort, { once: true });
         this.waiters.push(entry);
       });
     }
@@ -300,9 +300,7 @@ class LocalSingleSlotQueue {
     } finally {
       this.active = false;
       const next = this.waiters.shift();
-      if (next) {
-        next();
-      }
+      if (next) next();
     }
   }
 }
