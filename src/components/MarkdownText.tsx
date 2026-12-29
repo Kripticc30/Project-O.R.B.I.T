@@ -331,7 +331,9 @@ export function MarkdownText({ text, compact = false, contextUsed }: MarkdownTex
   if (!text) return null;
 
   const hasProvenance = Boolean(contextUsed && contextUsed.length > 0);
-  const blocks = text.split(/(```[\s\S]*?```)/g);
+  const fenceMatches = text.match(/^```/gm) ?? [];
+  const normalizedText = fenceMatches.length % 2 === 1 ? `${text}\n\`\`\`` : text;
+  const blocks = normalizedText.split(/(```[\s\S]*?```)/g);
   let lastCodeSnippet: string | undefined;
 
   return (
