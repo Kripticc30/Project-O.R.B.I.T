@@ -602,7 +602,7 @@ test('applyDevicePreset, isSafeLocalEndpoint, getTimeGreeting, auditOrbitText, b
       },
     ],
   });
-  assert.match(prompt, /Do not act like a capstone dashboard/);
+  assert.match(prompt, /Keep local\/offline solutions lightweight/i);
   assert.match(prompt, /Test preference: Prefer terse TypeScript examples\./);
 });
 
@@ -1035,7 +1035,7 @@ test('parseSlashCommand handles /debug, /short, /clear, and /router cleanly', ()
   assert.equal(dbg.command, 'debug');
   assert.equal(dbg.rest, 'why is auth failing');
   assert.equal(dbg.preferOcrOnly, true);
-  assert.match(dbg.extraRule ?? '', /structured debugging/i);
+  assert.match(dbg.extraRule ?? '', /Root cause.*Exact fix.*Minimal verification/i);
 
   const srt = parseSlashCommand('/short summarize the stack');
   assert.equal(srt.command, 'short');
@@ -1253,8 +1253,9 @@ test('buildSystemInstruction injects Voice Mode butler conciseness cleanly witho
     memoryHooks: [],
     voiceMode: true,
   });
-  assert.match(voicePrompt, /J\.A\.R\.V\.I\.S\./);
-  assert.match(voicePrompt, /1-3 crisp, natural sentences/i);
+  assert.match(voicePrompt, /O\.R\.B\.I\.T\./);
+  assert.match(voicePrompt, /Voice Mode:/);
+  assert.match(voicePrompt, /1-3 short spoken sentences/i);
   assert.doesNotMatch(voicePrompt, /DESKTOP-PMQJTOJ|Xyrelle|Acer|Vivo|Poco|GCash/i);
 });
 
